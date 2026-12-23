@@ -1,0 +1,9 @@
+{
+  "task": "greeting",
+  "engine": "0.1.0",
+  "passed": true,
+  "fingerprint": "42e7b8b04b2296083040cfc5981e4dd16a102f8b0e938df3405777cda2476bd9",
+  "checks": {
+    "test": 0
+  }
+}

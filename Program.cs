@@ -1,4 +1,6 @@
 AssertGreeting("Ada", "Hello, Ada!");
+AssertGreeting("  Ada  ", "Hello, Ada!");
+AssertGreeting(" \t ", "Hello, stranger!");
 
 static void AssertGreeting(string input, string expected)
 {
