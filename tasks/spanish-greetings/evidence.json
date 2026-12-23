@@ -1,9 +1,0 @@
-{
-  "task": "spanish-greetings",
-  "engine": "0.1.0",
-  "passed": true,
-  "fingerprint": "8561990887841b483a0371651ba2b2f4178244110fc7fe331b7dfab59494fd48",
-  "checks": {
-    "test": 0
-  }
-}
