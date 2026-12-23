@@ -3,12 +3,47 @@
   "profile": "dotnet",
   "checks": [
     {
-      "name": "test",
+      "name": "restore",
+      "argv": [
+        "dotnet",
+        "restore",
+        "tests/HarnessPilotDotnet.Tests/HarnessPilotDotnet.Tests.csproj"
+      ]
+    },
+    {
+      "name": "build",
+      "argv": [
+        "dotnet",
+        "build",
+        "tests/HarnessPilotDotnet.Tests/HarnessPilotDotnet.Tests.csproj",
+        "--configuration",
+        "Release",
+        "--no-restore"
+      ]
+    },
+    {
+      "name": "unit-test",
+      "argv": [
+        "dotnet",
+        "test",
+        "tests/HarnessPilotDotnet.Tests/HarnessPilotDotnet.Tests.csproj",
+        "--configuration",
+        "Release",
+        "--no-build",
+        "--no-restore"
+      ]
+    },
+    {
+      "name": "smoke",
       "argv": [
         "dotnet",
         "run",
         "--project",
-        "HarnessPilotDotnet.csproj"
+        "HarnessPilotDotnet.csproj",
+        "--configuration",
+        "Release",
+        "--no-build",
+        "--no-restore"
       ]
     }
   ]
