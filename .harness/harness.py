@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 SOURCE = Path(__file__).resolve()
 ENGINE = ".harness/harness.py"
 CONFIG = "harness.json"
@@ -33,7 +33,7 @@ GUIDANCE = """{begin}
 - Lifecycle: planned -> in-progress -> in-review -> ready -> in-pr -> merged, or abandoned.
 - Verify with the project's checks. A separate reviewer checks the diff against the brief.
 - Git policy (default; users need not restate it): commit task work only to the task's recorded
-  branch. Push it and open or update its pull request when the user asks for a PR or for PR feedback
+  branch, locally and without asking once the independent review has no blocking findings. Push it and open or update its pull request when the user asks for a PR or for PR feedback
   to be addressed. Merge only when the user asks: squash merge after required checks and approvals
   pass, never bypassing branch protection. Never force-push or rewrite shared branches.
 {end}""".format(begin=BEGIN, end=END)
@@ -206,6 +206,10 @@ def upgrade(root, _args):
     write(project_path(root, ".harness/.gitignore"), b"tasks/\n")
     write(agents, guide.encode())
     print(f"Vendored harness {VERSION}; review the Git diff before committing.")
+    legacy = legacy_records(root)
+    if legacy:
+        print(f"Obsolete committed task records: {', '.join('tasks/' + name for name in legacy)}. "
+              "Remove them with git rm -r in this upgrade's pull request.")
 
 
 def primary_checkout(root):
@@ -382,9 +386,10 @@ def worktree_path(root, ident):
     return project_path(primary.parent, f"{primary.name}.worktrees/{ident}")
 
 
-def run_quiet(root, *argv):
+def run_quiet(root, *argv, env=None):
     try:
-        out = subprocess.run(argv, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
+        out = subprocess.run(argv, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30,
+                             stdin=subprocess.DEVNULL, env={**os.environ, **env} if env else None)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return os.fsdecode(out.stdout).strip() if out.returncode == 0 else None
@@ -417,6 +422,10 @@ def worktree_new(root, args):
     git(root, "check-ref-format", "--branch", branch)
     base = git(root, "rev-parse", "--verify", "--end-of-options", (args.base or "HEAD") + "^{commit}")
     git(root, "worktree", "add", "-b", branch, str(path), base.strip().decode("ascii"))
+    head = default_branch(root)
+    if args.base and head and run_quiet(root, "git", "merge-base", "--is-ancestor", base.strip().decode("ascii"), head) is None:
+        print(f"Warning: {args.base} is not merged into {head}. A pull request to {head} will include its changes; "
+              f"record --base {args.base} on the task to stack the pull request instead.", file=sys.stderr)
     print(path)
 
 
@@ -431,10 +440,17 @@ def worktree_remove(root, args):
     if not path.is_dir() or os.fsdecode(git(path, "rev-parse", "--show-toplevel").rstrip(b"\n")) != str(path):
         raise HarnessError(f"No task worktree at {path}")
     branch = current_branch(path)
-    if (task_dir(root, args.id) / "task.json").exists():
+    record = task_dir(root, args.id)
+    status = None
+    if (record / "task.json").exists():
         require_task_branch(path, args.id)
+        status = read_task(root, args.id)["status"]
     git(root, "worktree", "remove", str(path))
-    print(f"Removed {path}; kept branch {branch} and any task record")
+    if status in ("merged", "abandoned") and not args.keep_record:
+        shutil.rmtree(record)
+        print(f"Removed {path} and its {status} task record; kept branch {branch}")
+    else:
+        print(f"Removed {path}; kept branch {branch} and any task record")
 
 
 def feedback_new(root, args):
@@ -454,6 +470,19 @@ STARTERS = {
     "docs/ARCHITECTURE.md": "# Architecture\n\nDescribe the system, entry points, and boundaries here.\n",
     "docs/adr/README.md": "# Decisions\n\nRecord durable decisions and their trade-offs here.\n",
 }
+
+
+def legacy_records(root):
+    """Task folders that engine 0.1.0 committed under tasks/<id>/."""
+    tracked = set(os.fsdecode(name) for name in git(root, "ls-files", "-z", "--", "tasks").split(b"\0") if name)
+    return sorted({name.split("/")[1] for name in tracked
+                   if re.fullmatch(r"tasks/[^/]+/task\.json", name)
+                   and f"tasks/{name.split('/')[1]}/HANDOFF.md" in tracked})
+
+
+def default_branch(root):
+    head = run_quiet(root, "git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+    return head if head and head.startswith("origin/") else None
 
 
 def vendored_version(path):
@@ -506,6 +535,11 @@ def doctor(root, _args):
         for name in STARTERS:
             present = project_path(root, name).is_file()
             report("docs", name, "present" if present else "missing; run init", ok=present)
+    if SOURCE != root / "engine/harness.py":
+        legacy = legacy_records(root)
+        report("legacy", "committed task records", "none" if not legacy else
+               f"{', '.join('tasks/' + name for name in legacy)}; remove them in the upgrade pull request",
+               ok=not legacy or outdated)
     for name, argv, _ in configured:
         executable = argv[0]
         if os.path.dirname(executable):
@@ -517,7 +551,52 @@ def doctor(root, _args):
     protected, detail = branch_protection(root)
     report("protection", detail, {True: "protected", False: "NOT protected", None: "not checked"}[protected],
            ok=protected is not False)
+    target = github_target(root)
+    if target:
+        repo, branch = target
+        email = run_quiet(root, "git", "config", "user.email") or ""
+        if not email:
+            report("identity", "git user.email", "missing; set it before committing", ok=False)
+        else:
+            noreply = email.endswith("@users.noreply.github.com")
+            report("identity", f"git user.email {email}", "GitHub no-reply" if noreply else
+                   "not a GitHub no-reply address; GitHub rejects pushes (GH007) if email privacy blocks it")
+        reachable = run_quiet(root, "git", "-c", "core.askPass=true", "ls-remote", "--exit-code", "origin", "HEAD",
+                              env={"GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": (run_quiet(root, "git", "config", "core.sshCommand") or "ssh")
+                                   + " -o BatchMode=yes"})
+        can_push = shutil.which("gh") and run_quiet(root, "gh", "api", f"repos/{repo}", "--jq", ".permissions.push")
+        if reachable is None:
+            report("push", "origin", "unreachable; unlock your key (ssh-add) or check credentials", ok=False)
+        else:
+            report("push", "origin", {"true": "authenticated, write access", "false": "authenticated, NO write access"}
+                   .get(can_push, "authenticated"), ok=can_push != "false")
+        rules = run_quiet(root, "gh", "api", f"repos/{repo}/rules/branches/{branch}", "--jq", "[.[].type] | join(\",\")") \
+            if shutil.which("gh") else None
+        legacy_checks = run_quiet(root, "gh", "api", f"repos/{repo}/branches/{branch}/protection/required_status_checks",
+                                  "--jq", ".contexts | length") if shutil.which("gh") else None
+        squash = run_quiet(root, "gh", "api", f"repos/{repo}", "--jq",
+                           '"\\(.squash_merge_commit_title)/\\(.squash_merge_commit_message)"') if shutil.which("gh") else None
+        if squash:
+            report("merge", "squash commit", "PR title and description" if squash == "PR_TITLE/PR_BODY" else
+                   f"{squash}; set PR_TITLE/PR_BODY so merge commits keep the PR's decisions")
+        if rules is not None or legacy_checks is not None:
+            required = "required_status_checks" in (rules or "").split(",") or legacy_checks not in (None, "0")
+            report("ci", f"{repo} {branch}", "required status checks" if required else
+                   "no required status checks; merges rely on local checks only")
     return 1 if failed else 0
+
+
+def github_target(root):
+    """Return (owner/repo, default branch) for a GitHub origin, or None."""
+    url = run_quiet(root, "git", "config", "--get", "remote.origin.url")
+    match = re.search(r"github\.com[:/]([\w.-]+)/([\w.-]+?)(?:\.git)?/?$", url or "")
+    if not match:
+        return None
+    repo = f"{match[1]}/{match[2]}"
+    head = default_branch(root)
+    branch = head.split("/", 1)[1] if head else shutil.which("gh") and run_quiet(
+        root, "gh", "repo", "view", repo, "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name")
+    return (repo, branch) if branch else None
 
 
 def branch_protection(root):
@@ -587,7 +666,8 @@ def parser():
     tree.add_argument("--base", help="commit to start from (default: HEAD)")
     tree.add_argument("--branch", help=f"branch name (default: harness.json branch pattern, else {DEFAULT_BRANCH})")
     command(trees, "list", worktree_list, "list Git worktrees")
-    command(trees, "remove", worktree_remove, "remove a clean task worktree", ident=True)
+    command(trees, "remove", worktree_remove, "remove a clean task worktree", ident=True).add_argument(
+        "--keep-record", action="store_true", help="keep a merged or abandoned task's record")
 
     feedback = commands.add_parser("feedback", help="record reusable workflow improvements").add_subparsers(required=True)
     command(feedback, "new", feedback_new, "record feedback locally", ident=True).add_argument("--title", required=True)
