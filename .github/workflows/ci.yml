@@ -1,0 +1,25 @@
+name: CI
+
+'on': [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: '11.0.101'
+      - name: Restore
+        run: dotnet restore tests/HarnessPilotDotnet.Tests/HarnessPilotDotnet.Tests.csproj
+      - name: Build (Release)
+        run: dotnet build tests/HarnessPilotDotnet.Tests/HarnessPilotDotnet.Tests.csproj --configuration Release --no-restore
+      - name: Unit test
+        run: dotnet test tests/HarnessPilotDotnet.Tests/HarnessPilotDotnet.Tests.csproj --configuration Release --no-build --no-restore
+      - name: Executable smoke assertions
+        run: dotnet run --project HarnessPilotDotnet.csproj --configuration Release --no-build --no-restore
