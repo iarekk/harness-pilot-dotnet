@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "profile": "dotnet",
+  "checks": [
+    {
+      "name": "test",
+      "argv": [
+        "dotnet",
+        "run",
+        "--project",
+        "HarnessPilotDotnet.csproj"
+      ]
+    }
+  ]
+}
