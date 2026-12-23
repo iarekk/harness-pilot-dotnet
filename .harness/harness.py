@@ -14,20 +14,28 @@ import sys
 import tempfile
 
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 SOURCE = Path(__file__).resolve()
 ENGINE = ".harness/harness.py"
 CONFIG = "harness.json"
+RECORDS = ".harness/tasks"
+DEFAULT_BRANCH = "iarekk/{id}"
+CURRENT = object()
 BEGIN = "<!-- agent-harness:begin -->"
 END = "<!-- agent-harness:end -->"
 GUIDANCE = """{begin}
 # Agent workflow
 
 - Read `docs/ARCHITECTURE.md` and the relevant `docs/adr/` entries first.
-- Keep approved scope, acceptance criteria, and handoff in `tasks/<id>/`.
-- Use one Git worktree per concurrent task. Run `python3 .harness/harness.py --help`.
+- Task records (brief, handoff, evidence) live in the primary checkout under `.harness/tasks/<id>/`
+  and are never committed. Pull request descriptions carry what reviewers need.
+- Use one Git worktree per task. Run `python3 .harness/harness.py --help`.
+- Lifecycle: planned -> in-progress -> in-review -> ready -> in-pr -> merged, or abandoned.
 - Verify with the project's checks. A separate reviewer checks the diff against the brief.
-- Do not push or open a pull request without permission. Leave merging to a human.
+- Git policy (default; users need not restate it): commit task work only to the task's recorded
+  branch. Push it and open or update its pull request when the user asks for a PR or for PR feedback
+  to be addressed. Merge only when the user asks: squash merge after required checks and approvals
+  pass, never bypassing branch protection. Never force-push or rewrite shared branches.
 {end}""".format(begin=BEGIN, end=END)
 
 PROFILES = {
@@ -38,11 +46,16 @@ PROFILES = {
     "haskell": [("build", ["cabal", "build", "all"]), ("test", ["cabal", "test", "all"])],
 }
 NEXT_STATUS = {
-    "planned": {"in-progress"},
-    "in-progress": {"in-review"},
-    "in-review": {"in-progress", "done"},
-    "done": {"in-progress"},
+    "planned": {"in-progress", "abandoned"},
+    "in-progress": {"in-review", "abandoned"},
+    "in-review": {"in-progress", "ready", "abandoned"},
+    "ready": {"in-progress", "in-pr", "abandoned"},
+    "in-pr": {"in-progress", "merged", "abandoned"},
+    "merged": set(),
+    "abandoned": {"in-progress"},
 }
+NEEDS_EVIDENCE = {"in-review", "ready", "in-pr"}
+NEEDS_COMMIT = {"ready", "in-pr"}
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
 
@@ -162,22 +175,24 @@ def init(root, args):
         if args.profile != read_json(config).get("profile"):
             raise HarnessError(f"{CONFIG} exists; edit project checks directly to change profiles")
     guide = managed_agents(agents)
-    starter = {
-        "docs/ARCHITECTURE.md": "# Architecture\n\nDescribe the system, entry points, and boundaries here.\n",
-        "docs/adr/README.md": "# Decisions\n\nRecord durable decisions and their trade-offs here.\n",
-    }
-    starters = [(project_path(root, name), content) for name, content in starter.items()]
+    starters = [(project_path(root, name), content) for name, content in STARTERS.items()]
     if not config.exists():
         profile = args.profile or detect(root)
         entries = [{"name": name, "argv": argv} for name, argv in PROFILES[profile]]
         write_json(config, {"schema": 1, "profile": profile, "checks": entries})
     if not engine.exists():
         write(engine, SOURCE.read_bytes())
-    write(agents, guide.encode())
+    write(project_path(root, ".harness/.gitignore"), b"tasks/\n")
+    if not agents.exists() or BEGIN not in agents.read_bytes().decode("utf-8"):
+        write(agents, guide.encode())
     for path, content in starters:
         if not path.exists():
             write(path, content.encode())
     print(f"Harness initialized in {root}; review {CONFIG} before running verify.")
+    protected, detail = branch_protection(root)
+    if protected is not True:
+        state = "is missing" if protected is False else "could not be confirmed"
+        print(f"Warning: default branch protection {state} ({detail}). Agents rely on it to block direct pushes.")
 
 
 def upgrade(root, _args):
@@ -188,59 +203,87 @@ def upgrade(root, _args):
         raise HarnessError("Run upgrade with engine/harness.py from a reviewed harness checkout")
     guide = managed_agents(agents)
     write(engine, SOURCE.read_bytes())
+    write(project_path(root, ".harness/.gitignore"), b"tasks/\n")
     write(agents, guide.encode())
     print(f"Vendored harness {VERSION}; review the Git diff before committing.")
 
 
+def primary_checkout(root):
+    first = git(root, "worktree", "list", "--porcelain", "-z").split(b"\0", 1)[0]
+    return Path(os.fsdecode(first[len(b"worktree "):]))
+
+
 def task_dir(root, ident):
-    return project_path(root, f"tasks/{ident}")
+    return project_path(primary_checkout(root), f"{RECORDS}/{ident}")
+
+
+def current_branch(root):
+    branch = git(root, "rev-parse", "--abbrev-ref", "HEAD").strip().decode()
+    if branch == "HEAD":
+        raise HarnessError("Check out the task branch; HEAD is detached")
+    return branch
 
 
 def read_task(root, ident):
-    task = read_json(project_path(root, f"tasks/{ident}/task.json"))
+    task = read_json(task_dir(root, ident) / "task.json")
     if (task.get("id") != ident or task.get("status") not in tuple(NEXT_STATUS)
             or task.get("track") not in ("small", "feature")
-            or not isinstance(task.get("title"), str)):
+            or not isinstance(task.get("title"), str) or not isinstance(task.get("branch"), str)):
         raise HarnessError(f"Invalid task record for {ident}")
     return task
+
+
+def all_tasks(root):
+    for entry in sorted(project_path(primary_checkout(root), RECORDS).glob("*/task.json")):
+        if SLUG.fullmatch(entry.parent.name):
+            yield read_task(root, entry.parent.name)
 
 
 def task_new(root, args):
     if not args.title.strip():
         raise HarnessError("The task title cannot be blank")
+    if primary_checkout(root) == root:
+        raise HarnessError("Create the task from its worktree; run worktree new first")
+    branch = current_branch(root)
+    if any(task["branch"] == branch for task in all_tasks(root)):
+        raise HarnessError(f"Another task already uses {branch}")
     folder = task_dir(root, args.id)
     folder.mkdir(parents=True)
-    write_json(folder / "task.json", {
-        "id": args.id, "title": args.title, "track": args.track, "status": "planned",
-    })
+    record = {"id": args.id, "title": args.title, "track": args.track, "status": "planned", "branch": branch}
+    if args.base:
+        record["base"] = args.base
+    write_json(folder / "task.json", record)
     design = "\n## Design and rollout\n\nOutline decisions, trade-offs, and migration if relevant.\n" if args.track == "feature" else ""
     write(folder / "BRIEF.md", ("# Brief\n\n## Goal and scope\n\n## Acceptance criteria\n" + design).encode())
     write(folder / "HANDOFF.md", b"# Handoff\n\n## Changes and evidence\n\n## Review and disposition\n")
-    print(folder.relative_to(root))
+    print(folder)
+
+
+def current_task(root):
+    branch = current_branch(root)
+    for task in all_tasks(root):
+        if task["branch"] == branch:
+            return task["id"]
+    raise HarnessError(f"{branch} is not a task branch; name the task or switch to its worktree")
 
 
 def task_show(root, args):
-    print(json.dumps(read_task(root, args.id), indent=2))
+    print(json.dumps(read_task(root, args.id or current_task(root)), indent=2))
 
 
 def task_list(root, _args):
-    folder = project_path(root, "tasks")
-    for entry in sorted(folder.glob("*/task.json")):
-        ident = entry.parent.name
-        if SLUG.fullmatch(ident):
-            task = read_task(root, ident)
-            print(f"{ident}\t{task['status']}\t{task['title']}")
+    for task in all_tasks(root):
+        print(f"{task['id']}\t{task['status']}\t{task['branch']}\t{task['title']}")
 
 
 def require_task_branch(root, ident):
-    expected = f"harness/{ident}"
-    branch = git(root, "rev-parse", "--abbrev-ref", "HEAD").strip().decode()
-    if branch != expected:
+    expected = read_task(root, ident)["branch"]
+    if current_branch(root) != expected:
         raise HarnessError(f"Switch to the task worktree on {expected}")
 
 
 def fingerprint(root, ident):
-    ignored = f"tasks/{ident}/".encode()
+    ignored = f"{RECORDS}/".encode()
     paths = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
     digest = hashlib.sha256()
     for name in sorted(set(paths.split(b"\0")) - {b""}):
@@ -271,13 +314,22 @@ def fingerprint(root, ident):
 
 
 def task_status(root, args):
+    if args.status is None:
+        args.id, args.status = None, args.id
+    if args.status not in NEXT_STATUS:
+        raise HarnessError(f"Unknown status {args.status}; expected one of {', '.join(NEXT_STATUS)}")
+    if args.id is not None and not SLUG.fullmatch(args.id):
+        raise HarnessError(f"Invalid task id {args.id}")
+    args.id = args.id or current_task(root)
     task = read_task(root, args.id)
     require_task_branch(root, args.id)
     old, new = task["status"], args.status
     if new not in NEXT_STATUS[old]:
         raise HarnessError(f"Not a valid transition: {old} -> {new}")
-    if new in ("in-review", "done"):
-        evidence = project_path(root, f"tasks/{args.id}/evidence.json")
+    if new in NEEDS_COMMIT and git(root, "status", "--porcelain", "--untracked-files=normal"):
+        raise HarnessError(f"Commit the task work on {task['branch']} first")
+    if new in NEEDS_EVIDENCE:
+        evidence = task_dir(root, args.id) / "evidence.json"
         if not evidence.exists():
             raise HarnessError(f"Run verify --task {args.id} first")
         result = read_json(evidence)
@@ -286,16 +338,18 @@ def task_status(root, args):
                 or result.get("fingerprint") != fingerprint(root, args.id)):
             raise HarnessError(f"Passing evidence is missing or stale; rerun verify --task {args.id}")
     task["status"] = new
-    write_json(project_path(root, f"tasks/{args.id}/task.json"), task)
+    write_json(task_dir(root, args.id) / "task.json", task)
     print(f"{args.id}: {old} -> {new}")
 
 
 def verify(root, args):
+    if args.task is CURRENT:
+        args.task = current_task(root)
     evidence_path = None
     if args.task:
         read_task(root, args.task)
         require_task_branch(root, args.task)
-        evidence_path = project_path(root, f"tasks/{args.task}/evidence.json")
+        evidence_path = task_dir(root, args.task) / "evidence.json"
         record = {"task": args.task, "engine": VERSION, "passed": False}
         write_json(evidence_path, record)
         before = fingerprint(root, args.task)
@@ -319,14 +373,38 @@ def verify(root, args):
             passed = False
         record.update(passed=passed, fingerprint=before, checks=results)
         write_json(evidence_path, record)
-        print(evidence_path.relative_to(root))
+        print(evidence_path)
     return 0 if passed else 1
 
 
 def worktree_path(root, ident):
-    first = git(root, "worktree", "list", "--porcelain", "-z").split(b"\0", 1)[0]
-    primary = Path(os.fsdecode(first[len(b"worktree "):]))
+    primary = primary_checkout(root)
     return project_path(primary.parent, f"{primary.name}.worktrees/{ident}")
+
+
+def run_quiet(root, *argv):
+    try:
+        out = subprocess.run(argv, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return os.fsdecode(out.stdout).strip() if out.returncode == 0 else None
+
+
+def branch_name(root, ident):
+    config = project_path(root, CONFIG)
+    pattern = read_json(config).get("branch", DEFAULT_BRANCH) if config.exists() else DEFAULT_BRANCH
+    if not isinstance(pattern, str) or "{id}" not in pattern:
+        raise HarnessError(f"{CONFIG}: branch must be a pattern containing {{id}}")
+    user = ""
+    if "{user}" in pattern:
+        user = run_quiet(root, "git", "config", "harness.user") or (
+            shutil.which("gh") and run_quiet(root, "gh", "api", "user", "--jq", ".login"))
+        if not user:
+            raise HarnessError("Set your branch owner once: git config --global harness.user <github-login>")
+    try:
+        return pattern.format(user=user, id=ident)
+    except (KeyError, IndexError, ValueError) as error:
+        raise HarnessError(f"{CONFIG}: branch pattern supports only {{user}} and {{id}}") from error
 
 
 def worktree_new(root, args):
@@ -335,8 +413,10 @@ def worktree_new(root, args):
     path = worktree_path(root, args.id)
     if path.exists():
         raise HarnessError(f"Worktree path already exists: {path}")
+    branch = args.branch or branch_name(root, args.id)
+    git(root, "check-ref-format", "--branch", branch)
     base = git(root, "rev-parse", "--verify", "--end-of-options", (args.base or "HEAD") + "^{commit}")
-    git(root, "worktree", "add", "-b", f"harness/{args.id}", str(path), base.strip().decode("ascii"))
+    git(root, "worktree", "add", "-b", branch, str(path), base.strip().decode("ascii"))
     print(path)
 
 
@@ -350,9 +430,11 @@ def worktree_remove(root, args):
         raise HarnessError("Run worktree remove from a different checkout")
     if not path.is_dir() or os.fsdecode(git(path, "rev-parse", "--show-toplevel").rstrip(b"\n")) != str(path):
         raise HarnessError(f"No task worktree at {path}")
-    require_task_branch(path, args.id)
+    branch = current_branch(path)
+    if (task_dir(root, args.id) / "task.json").exists():
+        require_task_branch(path, args.id)
     git(root, "worktree", "remove", str(path))
-    print(f"Removed {path}; kept branch harness/{args.id}")
+    print(f"Removed {path}; kept branch {branch} and any task record")
 
 
 def feedback_new(root, args):
@@ -368,19 +450,99 @@ def feedback_list(root, _args):
         print(path.relative_to(root))
 
 
+STARTERS = {
+    "docs/ARCHITECTURE.md": "# Architecture\n\nDescribe the system, entry points, and boundaries here.\n",
+    "docs/adr/README.md": "# Decisions\n\nRecord durable decisions and their trade-offs here.\n",
+}
+
+
+def vendored_version(path):
+    match = re.search(rb'^VERSION = "([^"]+)"$', path.read_bytes(), re.MULTILINE)
+    return match[1].decode() if match else "unknown"
+
+
 def doctor(root, _args):
+    """Report each setup item; exit 1 if anything is missing or broken. Never writes."""
     print(f"Harness {VERSION} in {root}")
-    missing = False
-    for name, argv, _ in checks(root):
+    failed = False
+
+    def report(item, detail, state, ok=True):
+        nonlocal failed
+        failed |= not ok
+        print(f"[{item}] {detail}: {state}")
+
+    engine = project_path(root, ENGINE)
+    outdated = False
+    if SOURCE == root / "engine/harness.py":
+        report("engine", "engine/harness.py", f"source {VERSION}")
+    elif not engine.is_file():
+        report("engine", ENGINE, "missing; run init", ok=False)
+    else:
+        found = vendored_version(engine)
+        outdated = found != VERSION
+        report("engine", ENGINE, found if found == VERSION
+               else f"{found}, outdated; upgrade to {VERSION} when no task is in flight")
+    configured = []
+    try:
+        configured = checks(root)
+        report("config", CONFIG, f"{len(configured)} check(s)")
+    except HarnessError as error:
+        report("config", CONFIG, f"invalid or missing ({error})", ok=False)
+    if SOURCE != root / "engine/harness.py":
+        agents = project_path(root, "AGENTS.md")
+        try:
+            text = agents.read_bytes().decode("utf-8") if agents.exists() else ""
+            if BEGIN not in text:
+                report("agents", "AGENTS.md managed block", "missing; run init", ok=False)
+            else:
+                current = managed_agents(agents) == text
+                report("agents", "AGENTS.md managed block", "current" if current else "outdated; upgrade refreshes it")
+        except (HarnessError, UnicodeError) as error:
+            report("agents", "AGENTS.md managed block", str(error), ok=False)
+        ignore = project_path(root, ".harness/.gitignore")
+        ignored = ignore.is_file() and "tasks/" in ignore.read_text().split()
+        report("records", ".harness/.gitignore", "ignores tasks/" if ignored
+               else "missing; upgrade adds it" if outdated else "missing; run init", ok=ignored or outdated)
+        for name in STARTERS:
+            present = project_path(root, name).is_file()
+            report("docs", name, "present" if present else "missing; run init", ok=present)
+    for name, argv, _ in configured:
         executable = argv[0]
         if os.path.dirname(executable):
             path = root / executable
             available = path.is_file() and os.access(path, os.X_OK)
         else:
             available = shutil.which(executable) is not None
-        print(f"[{name}] {executable}: {'available' if available else 'missing'}")
-        missing |= not available
-    return 1 if missing else 0
+        report(name, executable, "available" if available else "missing", ok=available)
+    protected, detail = branch_protection(root)
+    report("protection", detail, {True: "protected", False: "NOT protected", None: "not checked"}[protected],
+           ok=protected is not False)
+    return 1 if failed else 0
+
+
+def branch_protection(root):
+    """Return (True|False|None, detail) for the GitHub default branch of origin."""
+    url = run_quiet(root, "git", "config", "--get", "remote.origin.url")
+    match = re.search(r"github\.com[:/]([\w.-]+)/([\w.-]+?)(?:\.git)?/?$", url or "")
+    if not match:
+        return None, "origin is not a GitHub repository"
+    repo = f"{match[1]}/{match[2]}"
+    if not shutil.which("gh"):
+        return None, f"{repo} (install gh to check)"
+    head = run_quiet(root, "git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+    branch = head.split("/", 1)[1] if head and "/" in head else run_quiet(
+        root, "gh", "repo", "view", repo, "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name")
+    if not branch:
+        return None, f"{repo} (default branch unknown)"
+    legacy = run_quiet(root, "gh", "api", f"repos/{repo}/branches/{branch}", "--jq", ".protected")
+    rules = run_quiet(root, "gh", "api", f"repos/{repo}/rules/branches/{branch}", "--jq", "length")
+    if legacy == "true" or rules not in (None, "0"):
+        return True, f"{repo} {branch}"
+    if legacy == "false" and rules == "0":
+        return False, f"{repo} {branch}"
+    if legacy is None and rules is None:
+        return None, f"{repo} {branch} (GitHub API unavailable)"
+    return None, f"{repo} {branch} (rules unreadable; private repos need a paid plan for protection)"
 
 
 def slug(value):
@@ -404,20 +566,26 @@ def parser():
     command(commands, "init", init, "adopt the harness in this Git repo").add_argument("--profile", choices=PROFILES)
     command(commands, "upgrade", upgrade, "refresh managed files from this engine")
     command(commands, "doctor", doctor, "check whether verification tools are available")
-    command(commands, "verify", verify, "run project checks").add_argument("--task", type=slug)
+    command(commands, "verify", verify, "run project checks").add_argument(
+        "--task", type=slug, nargs="?", const=CURRENT, help="record evidence for a task (default: the current task branch)")
     command(commands, "version", lambda _root, _args: print(VERSION), "print engine version")
 
     tasks = commands.add_parser("task", help="manage task records").add_subparsers(required=True)
     new = command(tasks, "new", task_new, "create a task record", ident=True)
     new.add_argument("--title", required=True)
     new.add_argument("--track", choices=("small", "feature"), default="small")
+    new.add_argument("--base", help="branch the pull request targets (default: the repository default)")
     command(tasks, "list", task_list, "list task records")
-    command(tasks, "show", task_show, "show task metadata", ident=True)
-    status = command(tasks, "status", task_status, "move a task to its next status", ident=True)
-    status.add_argument("status", choices=NEXT_STATUS)
+    command(tasks, "show", task_show, "show task metadata (default: the current task branch)").add_argument(
+        "id", type=slug, nargs="?")
+    status = command(tasks, "status", task_status, "move a task to its next status: [id] status")
+    status.add_argument("id", metavar="[id]")
+    status.add_argument("status", nargs="?", help=f"one of {', '.join(NEXT_STATUS)}")
 
     trees = commands.add_parser("worktree", help="manage isolated task checkouts").add_subparsers(required=True)
-    command(trees, "new", worktree_new, "create a worktree and task branch", ident=True).add_argument("--base")
+    tree = command(trees, "new", worktree_new, "create a worktree and task branch", ident=True)
+    tree.add_argument("--base", help="commit to start from (default: HEAD)")
+    tree.add_argument("--branch", help=f"branch name (default: harness.json branch pattern, else {DEFAULT_BRANCH})")
     command(trees, "list", worktree_list, "list Git worktrees")
     command(trees, "remove", worktree_remove, "remove a clean task worktree", ident=True)
 
