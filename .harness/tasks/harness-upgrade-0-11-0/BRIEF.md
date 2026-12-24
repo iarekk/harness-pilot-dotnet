@@ -41,6 +41,8 @@ to `main`.
   location while keeping all of its files and leaving its parked branch and
   worktree intact.
 
+- Approved: migrations by iarekk on 2026-12-24: “Yes, I approve moving the existing local task record into ignored .harness/state/ without deleting or publishing it.”
+
 ## Design and rollout
 
 - Upgrade directly to 0.11.0 instead of publishing the intermediate 0.4.0
