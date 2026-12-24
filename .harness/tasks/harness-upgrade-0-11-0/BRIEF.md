@@ -20,11 +20,13 @@ to `main`.
    branch, worktree, or local record. Use the engine upgrade to move the
    abandoned record to ignored state with its files intact. New task briefs
    and handoffs can be committed; never track state or prior local records.
-3. Declare `<Version>1.0.0</Version>` in the app project, matching the prior
-   SDK default. Configure the harness to read that SemVer. Verify examples:
+3. Declare `<Version>1.0.0</Version>` in `Directory.Build.props`, matching
+   the prior SDK default. Verify that the app project imports this version
+   and configure the harness to read it. Verify examples:
    a non-exempt application change at `1.0.0` fails, a `1.0.1` patch passes,
    and a documentation-only change at `1.0.0` needs no bump. This PR
-   establishes the version baseline; there is no prior committed version.
+   establishes the version baseline; the version check passes against
+   the actual PR base, where `Directory.Build.props` does not exist.
 4. Add the version gate to the existing required `build-and-test` job on
    pull requests. Verify against the PR base with sufficient Git history.
    Preserve the existing restore, Release build, one xUnit test
@@ -47,8 +49,10 @@ to `main`.
 
 - Upgrade directly to 0.11.0 instead of publishing the intermediate 0.4.0
   upgrade. Mark the old task abandoned as superseded and preserve its work.
-- Keep the version in `HarnessPilotDotnet.csproj` as explicit `1.0.0`,
-  matching the SDK default rather than starting an unrelated release cycle.
+- Set explicit `1.0.0` in a new `Directory.Build.props`, matching the SDK
+  default rather than starting an unrelated release cycle. The app project
+  file exists on `main` without a version, which the version check rejects.
+  Use the new props file instead of sending a separate baseline PR.
   Require SemVer bumps in the harness and existing required PR job; leaving
   the gate disabled or relying on local checks alone would not enforce it.
   Use the standard harness and documentation exemptions.
