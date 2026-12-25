@@ -1,6 +1,15 @@
 {
   "schema": 1,
   "profile": "dotnet",
+  "version": {
+    "scheme": "semver",
+    "files": [
+      {
+        "path": "Directory.Build.props",
+        "pattern": "<Version>([^<]+)</Version>"
+      }
+    ]
+  },
   "checks": [
     {
       "name": "restore",
