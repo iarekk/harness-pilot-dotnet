@@ -4,7 +4,7 @@
 
 - Budget: 60 minutes, unlimited tokens
 
-Upgrade from the vendored harness 0.3.0 to the reviewed shared 0.11.0
+Upgrade from the vendored harness 0.3.0 to the reviewed shared 0.11.1
 release and enforce semantic-version bumps for future non-exempt changes.
 Preserve application behavior, test coverage, existing CI requirements,
 dependencies, and repository settings. Publish a standalone pull request
@@ -12,7 +12,7 @@ to `main`.
 
 ## Acceptance criteria
 
-1. The engine is byte-identical to the shared 0.11.0 revision `d7d22e1`;
+1. The engine is byte-identical to the shared 0.11.1 revision `2af5033`;
    refresh the managed guidance, state ignore file, and add a project-specific
    acceptance guide. `doctor` passes with no tracked machine state or legacy
    records.
@@ -33,10 +33,15 @@ to `main`.
    a new version file by changing its own harness configuration.
    Preserve the existing restore, Release build, one xUnit test
    (`"  Ada  "` formats as `"Hello, Ada!"`), and executable smoke assertions.
-5. Independently review the complete change. Run acceptance against a
+5. In disposable fixtures, confirm bulk cleanup skips a finished task whose
+   expected worktree path is occupied by a checkout it does not own, preserving
+   the checkout, the task's branch, and its state. Confirm `ready -> in-pr`
+   requires current passing or skipped acceptance: passing re-verification
+   alone cannot refresh it, and repeating acceptance restores the transition.
+6. Independently review the complete change. Run acceptance against a
    committed snapshot using `docs/UAT.md`, record the outcome, and confirm
    that `verify --task`, the version check, and whitespace checks pass.
-6. Open one PR against `main`; confirm hosted CI for the final PR head.
+7. Open one PR against `main`; confirm hosted CI for the final PR head.
    Leave existing protections and merge settings untouched.
 
 ## Risk and approvals
@@ -53,8 +58,9 @@ to `main`.
 
 ## Design and rollout
 
-- Upgrade directly to 0.11.0 instead of publishing the intermediate 0.4.0
-  upgrade. Mark the old task abandoned as superseded and preserve its work.
+- Retarget the existing upgrade to 0.11.1 to take upstream's cleanup
+  ownership and acceptance freshness fixes. Keep the 0.4.0 task abandoned
+  without altering its parked worktree, branch, or migrated record.
 - Set explicit `1.0.0` in a new `Directory.Build.props`, matching the SDK
   default rather than starting an unrelated release cycle. The app project
   file exists on `main` without a version, which the version check rejects.
