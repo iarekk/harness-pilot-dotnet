@@ -29,6 +29,8 @@ to `main`.
    the actual PR base, where `Directory.Build.props` does not exist.
 4. Add the version gate to the existing required `build-and-test` job on
    pull requests. Verify against the PR base with sufficient Git history.
+   After the policy is established, a PR cannot disable it or point it at
+   a new version file by changing its own harness configuration.
    Preserve the existing restore, Release build, one xUnit test
    (`"  Ada  "` formats as `"Hello, Ada!"`), and executable smoke assertions.
 5. Independently review the complete change. Run acceptance against a
@@ -42,8 +44,12 @@ to `main`.
 - `migrations`: move the prior task's machine state into the new ignored
   location while keeping all of its files and leaving its parked branch and
   worktree intact.
+- `data-deletion`: 0.11.0 cleanup can delete finished tasks' local branches
+  and state on request. Document the behavior and test it only on disposable
+  fixtures; preserve the parked 0.4.0 work during this rollout.
 
 - Approved: migrations by iarekk on 2026-12-24: “Yes, I approve moving the existing local task record into ignored .harness/state/ without deleting or publishing it.”
+- Approved: data-deletion by iarekk on 2026-12-25: “Yes, I approve shipping the cleanup behavior. Do not delete the parked 0.4.0 work during this rollout.”
 
 ## Design and rollout
 
@@ -55,7 +61,12 @@ to `main`.
   Use the new props file instead of sending a separate baseline PR.
   Require SemVer bumps in the harness and existing required PR job; leaving
   the gate disabled or relying on local checks alone would not enforce it.
-  Use the standard harness and documentation exemptions.
+  Use the standard harness and documentation exemptions. CI rejects changes
+  to the established version policy; future version-source or exemption
+  changes require a separate review of the CI enforcement.
+- Adopt the release's updated cleanup behavior as-is rather than carrying a
+  local engine fork. Preserve the superseded task by avoiding bulk cleanup
+  during this rollout and targeting only the current task if removing it.
 - Roll out together in one PR so the engine, version baseline, and check
   arrive together. Reverting the tracked upgrade would not reverse the local
   state move; restore that record separately if a rollback is required.
