@@ -82,7 +82,8 @@ Detailed command output stays in ignored task state.
 6. **Pass:** Independent review found no blockers. The committed snapshot
    passed formal acceptance, `verify --task` evidence, the version gate, and
    the base-relative whitespace check.
-7. **Publication:** Confirm hosted CI on the final pull request head.
+7. **Publication:** [Pull request #4](https://github.com/iarekk/harness-pilot-dotnet/pull/4)
+   targets `main`. Hosted CI runs on the published head.
 
 ## Time and usage
 
