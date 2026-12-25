@@ -13,4 +13,19 @@
 
 ## User acceptance
 
+The independent acceptance role passed both criteria on committed snapshot `72fff96`.
+
+1. The committed engine matched upstream byte for byte.
+   Only the engine and this task's documents changed.
+2. `doctor` passed, and the four configured checks had current passing evidence.
+   All eight disposable fixtures passed, including lifecycle gates.
+   The documented review patch replayed with plain `git apply` at both `diff.context=0` and `10`.
+   The state and version guards passed against `a69e46e`, and MSBuild still reported `1.0.0`.
+
 ## Time and usage
+
+- Track: small, 2 acceptance criteria
+- Elapsed: 3 minutes
+- Tokens: about 1,251,229 (approximate)
+- Budget: unlimited
+- Overruns: none
