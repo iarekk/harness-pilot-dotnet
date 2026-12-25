@@ -76,6 +76,86 @@ candidate checkout nor its real task records are modified.
 Do not run cleanup on real tasks for this rollout. Bulk cleanup would include
 the parked abandoned upgrade; the preservation flags do not keep its worktree.
 
+## Replay a review patch
+
+Run this from the candidate root with a Git that supports `git worktree list --porcelain -z`.
+The fixture checks that capability before invoking the harness.
+The fixture copies only the vendored engine and its state ignore rule into a disposable repository with no remotes.
+The Git alias passes command-scoped `diff.context` to the harness and its Git subprocesses without changing any config file.
+
+```sh
+python3 -I - <<'PY'
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory(prefix="review-replay-") as directory:
+    scratch = Path(directory).resolve()
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(HOME=str(scratch), XDG_CONFIG_HOME=str(scratch), GIT_CONFIG_NOSYSTEM="1")
+
+    def run(cwd, *argv):
+        return subprocess.check_output(argv, cwd=cwd, env=env)
+
+    def git(cwd, *args):
+        return run(cwd, "git", *args)
+
+    repo = scratch / "repo"
+    (repo / ".harness").mkdir(parents=True)
+    for name in ("harness.py", ".gitignore"):
+        shutil.copyfile(Path(".harness") / name, repo / ".harness" / name)
+    git(repo, "init", "-q", "--template=", "-b", "main")
+    try:
+        git(repo, "worktree", "list", "--porcelain", "-z")
+    except subprocess.CalledProcessError:
+        raise SystemExit("This scenario needs Git with worktree list --porcelain -z support.")
+    original = "".join(f"line {n}\n" for n in range(1, 21)).encode()
+    (repo / "sample.txt").write_bytes(original)
+    git(repo, "add", ".")
+    git(repo, "-c", "user.name=UAT", "-c", "user.email=uat@example.invalid",
+        "commit", "-qm", "Fixture base")
+    base = git(repo, "rev-parse", "--short", "main").decode().strip()
+
+    task = scratch / "task"
+    git(repo, "worktree", "add", "-qb", "review-replay", task, "main")
+    run(task, "python3", ".harness/harness.py", "task", "new", "review-replay",
+        "--title", "Replay a review patch")
+    sample = task / "sample.txt"
+    sample.write_bytes(original.replace(b"line 10\n", b"staged edit\n"))
+    git(task, "add", "sample.txt")
+    sample.write_bytes(original.replace(b"line 10\n", b"working-tree edit\n"))
+    (task / "selected.txt").write_bytes(b"include this\n")
+    (task / "omitted.txt").write_bytes(b"leave this out\n")
+    index = task / os.fsdecode(git(task, "rev-parse", "--git-path", "index").rstrip(b"\n"))
+    before = index.read_bytes()
+    artifact = ".harness/state/review-replay/review.patch"
+
+    for context in (0, 10):
+        lines = git(task, "-c", "alias.review-fixture=!python3 .harness/harness.py review patch",
+                    "-c", f"diff.context={context}", "review-fixture",
+                    "--base", "main", "--include", "selected.txt").decode().splitlines()
+        assert index.read_bytes() == before, "Review patch changed the task index"
+        assert lines[:2] == [str(repo / artifact), f"Base: main ({base})"], lines
+        assert "M sample.txt" in lines and "A selected.txt" in lines, lines
+        assert "  omitted.txt" in lines[lines.index("Untracked, not included:") + 1:], lines
+        git(repo, "check-ignore", "-q", "--", artifact)
+
+        replay = scratch / f"replay-{context}"
+        git(repo, "worktree", "add", "-q", "--detach", replay, base)
+        git(replay, "apply", repo / artifact)
+        assert (replay / "sample.txt").read_bytes() == sample.read_bytes()
+        assert (replay / "selected.txt").read_bytes() == (task / "selected.txt").read_bytes()
+        assert not (replay / "omitted.txt").exists()
+        assert b"@@ -7,7 +7,7 @@" in (repo / artifact).read_bytes()
+        print(f"diff.context={context}: replayed at reported base; contents and index verified")
+PY
+```
+
+Expect both runs to pass with plain `git apply`, using the working-tree edit rather than the staged edit.
+The temporary repository, worktrees, and ignored artifact are removed on exit.
+
 ## Check the actual PR base
 
 In the committed candidate checkout (or a disposable Git copy of it), set

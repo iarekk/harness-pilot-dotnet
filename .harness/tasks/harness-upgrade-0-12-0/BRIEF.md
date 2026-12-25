@@ -12,7 +12,7 @@ Limit changes to the vendored engine, a focused review-patch scenario in `docs/U
 
 1. The vendored engine exactly matches upstream `362f6bd57dd13e508a410159ecbed644b17b7674`.
    The app, CI, configuration, and parked work remain unchanged.
-2. The documented Git 2.28+ scenario proves that `review patch` generated with command-scoped `diff.context=0` or `10` replays with ordinary `git apply` at the reported base.
+2. The documented scenario checks that Git supports `worktree list --porcelain -z` and proves that `review patch` generated with command-scoped `diff.context=0` or `10` replays with ordinary `git apply` at the reported base.
    The fixture verifies the resulting content without touching the real index.
 3. `review patch` includes opted-in new files, reports unselected files, and writes to ignored task state.
    All eight upstream review-patch tests pass.
