@@ -19,7 +19,7 @@ import threading
 import time
 
 
-VERSION = "0.11.1"
+VERSION = "0.12.1"
 SOURCE = Path(__file__).resolve()
 ENGINE = ".harness/harness.py"
 CONFIG = "harness.json"
@@ -106,9 +106,9 @@ class VersionGateError(HarnessError):
     """The branch's version bump fails the gate; version check exits 1 on it."""
 
 
-def git(cwd, *args):
+def git(cwd, *args, env=None):
     out = subprocess.run(
-        ["git", *args], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        ["git", *args], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env
     )
     if out.returncode:
         raise HarnessError(os.fsdecode(out.stderr).strip() or f"git {args[0]} failed")
@@ -999,6 +999,114 @@ def task_uat(root, args):
     print(f"{ident}: acceptance {args.outcome}" + (f" ({reason})" if reason else ""))
 
 
+# Settings that would make the patch depend on the user's Git config, or write outside the temporary index.
+PATCH_CONFIG = ("-c", "core.fsmonitor=false", "-c", "core.splitIndex=false", "-c", "core.untrackedCache=false")
+PATCH_FORMAT = ("--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--no-relative",
+                "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/")
+
+
+def include_path(root, text):
+    """The repository-relative POSIX path of an --include argument, or raise naming it."""
+    path = Path(os.path.normpath(Path.cwd() / text))
+    real_root = Path(os.path.realpath(root))
+    # The path itself may be a new symlink; only the directories leading to it must stay inside.
+    if not path.is_relative_to(root) or (
+            path != root and not Path(os.path.realpath(path.parent)).is_relative_to(real_root)):
+        raise HarnessError(f"Cannot include {text}: it is outside the repository")
+    if not os.path.lexists(path):
+        raise HarnessError(f"Cannot include {text}: it does not exist")
+    relative = path.relative_to(root).as_posix()
+    if relative == ".git" or relative.startswith(".git/"):
+        raise HarnessError(f"Cannot include {text}: it is inside the Git directory")
+    # Paths read from stdin are literal, so glob characters in a file name don't widen the check.
+    ignored = subprocess.run(["git", "check-ignore", "-q", "--stdin", "-z"], cwd=root,
+                             input=os.fsencode(relative) + b"\0", stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    if ignored.returncode not in (0, 1):
+        raise HarnessError(os.fsdecode(ignored.stderr).strip() or f"Cannot check whether Git ignores {text}")
+    if ignored.returncode == 0:
+        raise HarnessError(f"Cannot include {text}: Git ignores it")
+    return relative
+
+
+def alternate(path):
+    """An entry for GIT_ALTERNATE_OBJECT_DIRECTORIES, C-quoted when the separator or a quote would split it."""
+    text = str(path)
+    if os.pathsep in text or text.startswith('"'):
+        return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return text
+
+
+def review_patch(root, args):
+    """Write the task's change against the merge-base with its base to .harness/state/<id>/review.patch.
+
+    It stages into a copy of the worktree's index, with new objects in a temporary object directory, so the
+    real index, working tree, refs and object store stay untouched. Never gates anything.
+    """
+    ident = args.task or current_task(root)
+    task = read_task(root, ident)
+    require_task_branch(root, ident)
+    base = change_base(root, task, args.base)
+    if base is None:
+        raise HarnessError("Cannot find the task's base or the default branch; fetch origin, create the base "
+                           "branch locally, or pass --base")
+    name, fork = base
+    includes = [include_path(root, text) for text in args.include]
+    index = root / os.fsdecode(git(root, "rev-parse", "--git-path", "index").rstrip(b"\n"))
+    objects = root / os.fsdecode(git(root, "rev-parse", "--git-path", "objects").rstrip(b"\n"))
+    with tempfile.TemporaryDirectory(prefix="harness-review-") as scratch:
+        scratch = Path(scratch)
+        if index.exists():
+            # Keep the index's mtime: Git compares it with entry mtimes to catch racily clean files.
+            shutil.copy2(index, scratch / "index")
+        (scratch / "objects").mkdir()
+        previous = os.environ.get("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+        env = {**os.environ, "GIT_INDEX_FILE": str(scratch / "index"),
+               "GIT_OBJECT_DIRECTORY": str(scratch / "objects"),
+               "GIT_ALTERNATE_OBJECT_DIRECTORIES": os.pathsep.join(
+                   [alternate(objects.resolve())] + ([previous] if previous else []))}
+
+        def staged(*argv):
+            return git(root, *PATCH_CONFIG, *argv, env=env)
+
+        if not index.exists():
+            # Without an index, start from HEAD so committed files aren't reported as deleted.
+            staged("read-tree", "HEAD")
+        staged("add", "-u")
+        if includes:
+            staged("--literal-pathspecs", "add", "--", *includes)
+        binary = ("--binary", "--full-index") if args.binary else ()
+        # Fixed context so diff.context can't write hunks git apply rejects; only here, as -U implies --patch.
+        patch = staged("diff", "--cached", *PATCH_FORMAT, "--unified=3", *binary, fork, "--")
+        raw = staged("diff", "--cached", "--raw", "-z", *PATCH_FORMAT, fork, "--").split(b"\0")
+        numstat = staged("diff", "--cached", "--numstat", "-z", *PATCH_FORMAT, fork, "--").split(b"\0")
+        left = [os.fsdecode(path) for path in
+                staged("ls-files", "-z", "--others", "--exclude-standard").split(b"\0") if path]
+    binaries = {entry.split(b"\t", 2)[2] for entry in numstat if entry.startswith(b"-\t-\t")}
+    files = []
+    for header, path in zip(raw[0::2], raw[1::2]):
+        if not header.startswith(b":"):
+            continue
+        old_mode, new_mode, *_, status = header[1:].decode("ascii").split()
+        note = f" (mode {old_mode} -> {new_mode})" if status == "M" and old_mode != new_mode else ""
+        files.append(f"{status} {os.fsdecode(path)}{note}" + (" (binary)" if path in binaries else ""))
+    target = task_dir(root, ident) / "review.patch"
+    write(target, patch)
+    short = git(root, "rev-parse", "--short", fork).strip().decode("ascii")
+    newline = b"\n"
+    print(target)
+    print(f"Base: {name} ({short})")
+    if not files:
+        print(f"No changes against {name}")
+    for line in files:
+        print(line)
+    print(f"Size: {len(patch)} bytes, {patch.count(newline)} lines")
+    if binaries and not args.binary:
+        print("Binary files are listed but their content is not in the patch; rerun with --binary to replay them")
+    print("Untracked, not included:" + ("" if left else " none"))
+    for path in left:
+        print(f"  {path}")
+
+
 def verify(root, args):
     if args.task is CURRENT:
         args.task = current_task(root)
@@ -1603,6 +1711,15 @@ def parser():
     uat.add_argument("outcome", choices=UAT_OUTCOMES)
     uat.add_argument("--reason", help="why it failed or was skipped (required for failed and skipped)")
     uat.add_argument("--task", type=slug, help="task id (default: the current task branch)")
+
+    review = commands.add_parser("review", help="prepare an independent review").add_subparsers(required=True)
+    patch = command(review, "patch", review_patch,
+                    f"write the task's change against its base to {STATE}/<id>/review.patch; never blocks")
+    patch.add_argument("--task", type=slug, help="task id (default: the current task branch)")
+    patch.add_argument("--base", help="ref to compare with (default: the task's base, else the default branch)")
+    patch.add_argument("--include", action="append", default=[], metavar="PATH",
+                       help="an untracked file or directory that belongs to the change (repeatable)")
+    patch.add_argument("--binary", action="store_true", help="carry binary content so the patch replays it")
 
     trees = commands.add_parser("worktree", help="manage isolated task checkouts").add_subparsers(required=True)
     tree = command(trees, "new", worktree_new, "create a worktree and task branch", ident=True)
