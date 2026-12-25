@@ -12,6 +12,9 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Reject tracked task state
+        run: python3 .github/harness_ci.py --state
       - uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: '11.0.101'
@@ -23,3 +26,8 @@ jobs:
         run: dotnet test tests/HarnessPilotDotnet.Tests/HarnessPilotDotnet.Tests.csproj --configuration Release --no-build --no-restore
       - name: Executable smoke assertions
         run: dotnet run --project HarnessPilotDotnet.csproj --configuration Release --no-build --no-restore
+      - name: Version gate
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 .github/harness_ci.py --base "${BASE_SHA:?missing PR base SHA}"
