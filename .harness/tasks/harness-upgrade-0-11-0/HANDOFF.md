@@ -50,43 +50,44 @@
   guard, and engine can themselves be edited by the candidate; this check
   is not a tamper-proof enforcement boundary.
 - Independent review of the full diff against `fcc54df` found no blockers.
-  The new fixtures cover cleanup ownership and stale acceptance. A separate
-  reasoned-skip scenario and coverage of unchanged budget and progress
-  features were not required for this rollout. Formal acceptance and hosted
-  CI are pending.
+  The new fixtures cover cleanup ownership and stale acceptance.
+  Hosted CI follows publication.
 
 ## User acceptance
 
-- Implementation dry run on the committed disposable snapshot:
-  `python3 .harness/harness.py verify` exited 0 (all four .NET checks,
-  including one passing xUnit test), and `python3 tests/harness_uat.py -v`
-  exited 0 (all eight fixture tests passed). Normal staging included only
-  public task documents;
-  `doctor` rejected a force-staged synthetic task record, and the CI state
-  guard exited 1 for a synthetic UAT log both force-staged and committed.
-- With an explicit `1.0.0` base, the documentation-only edit exited 0.
-  The source edit at `1.0.0` exited 1, including with uncommitted edits
-  to the props file and harness config. Committing `1.0.1` in the props file
-  made the gate exit 0 as a patch.
-- The PR guard exited 1 before the engine ran for committed policy disablement,
-  repointing, and exemption widening. On a fixture base without a policy,
-  missing, disabled, and invalid policies exited 1; a valid first policy
-  exited 0.
-- Targeted and bulk cleanup removed finished fixture tasks' worktrees,
-  branches, and state by default. The preservation flags kept the named
-  branch or record without keeping the worktree; bulk cleanup left an
-  in-progress fixture task intact. Bulk cleanup exited 0 and skipped a
-  finished task whose expected path held a clean checkout on another branch,
-  preserving that checkout, the task branch, and state, while retiring an
-  owned finished task.
-- After a fixture task reached `ready`, a committed input change followed by
-  passing `verify --task` left the old acceptance unchanged. The attempted
-  `in-pr` transition exited 2 with the stale-acceptance message and kept
-  the task at `ready`. Repeating verification, review, and passing acceptance
-  through `in-uat` restored the transition (exit 0).
-- Negative control: running only the two new fixture tests on the same
-  disposable snapshot with 0.11.0 exited 1 (two expected failures).
-  Bulk cleanup retired the mismatched task, and stale acceptance wrongly
-  allowed `ready -> in-pr`.
+The independent acceptance role passed the local criteria on `1c13b19`.
+Detailed command output stays in ignored task state.
+
+1. **Pass:** The committed engine matched upstream `2af5033` byte for byte.
+   `doctor` exited 0 with current guidance, an active state ignore rule,
+   an acceptance guide, and no tracked state or legacy records.
+2. **Pass:** The abandoned 0.4.0 worktree and branch remained at `99c2e16`;
+   the migrated record retained its brief, handoff, evidence, and task record.
+   The ignore probe matched and no state files were tracked. Only disposable
+   fixtures ran cleanup.
+3. **Pass:** MSBuild imported `1.0.0` from the root `Directory.Build.props`.
+   The version gate exempted a docs-only edit, rejected an app change at
+   `1.0.0`, and accepted the committed `1.0.1` patch.
+4. **Pass:** The required job uses full history and the event's PR base SHA.
+   The state and version guards exited 0 against `fcc54df`; the latter
+   reported no base version at the merge-base. Fixtures rejected policy
+   disablement, repointing, and exemption widening. All four .NET checks
+   passed, including one xUnit test.
+5. **Pass:** All eight fixture tests passed. Bulk cleanup preserved the
+   wrong-branch checkout, task branch, and state and retired an owned task.
+   Re-verification alone left acceptance stale and blocked `in-pr`; fresh
+   acceptance restored the transition. A separate fixture rejected a skip
+   without a reason and allowed one with a reason. The two regression tests
+   failed as expected under 0.11.0.
+6. **Pass:** Independent review found no blockers. The committed snapshot
+   passed formal acceptance, `verify --task` evidence, the version gate, and
+   the base-relative whitespace check.
+7. **Publication:** Confirm hosted CI on the final pull request head.
 
 ## Time and usage
+
+- Track: feature, 7 acceptance criteria
+- Elapsed: 47 minutes
+- Tokens: about 2,624,225 (approximate)
+- Budget: 60 minutes, unlimited tokens
+- Overruns: none
