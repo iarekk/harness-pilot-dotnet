@@ -22,6 +22,23 @@
 
 ## User acceptance
 
-- Pending formal acceptance on the committed candidate.
+The independent acceptance role passed all five criteria on committed snapshot `76d8579`.
+
+1. The committed engine matched upstream byte for byte and reported 0.12.1.
+   The application, CI, configuration, and parked 0.4.0 worktree, branch, and record were unchanged.
+2. Both `diff.context=0` and `10` generated three-line-context patches that applied at the reported base with plain `git apply`.
+   The fixture reproduced the working-tree edit and kept the real task index unchanged.
+3. The opted-in file replayed, the unselected file was reported and absent from the replay, and Git ignored the patch artifact.
+   All eight upstream review-patch tests passed.
+4. `doctor`, restore, Release build, the single xUnit test, and the smoke assertions passed.
+   MSBuild still reported `1.0.0` from `Directory.Build.props`.
+5. All eight pilot fixtures passed.
+   The tracked-state guard and the version gate against `aaf7c36` passed; only exempt paths changed and no version bump was required.
 
 ## Time and usage
+
+- Track: small, 5 acceptance criteria
+- Elapsed: 56 minutes
+- Tokens: about 5,355,633 (approximate)
+- Budget: unlimited
+- Overruns: none
