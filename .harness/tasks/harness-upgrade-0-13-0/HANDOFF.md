@@ -10,6 +10,8 @@
 
 - Independent review found no blockers against `a69e46e`.
   The existing lifecycle fixtures cover evidence freshness; they do not exercise Windows-specific path handling.
+- engine: 0.13.0
+- fingerprint: 55a8cc03dfed6755a233a9a68eb2550a8c9b575abfd09fe0e8cdf07845804f20
 
 ## User acceptance
 
