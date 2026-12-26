@@ -31,3 +31,5 @@ The independent acceptance role passed both criteria on committed snapshot `72ff
 - Tokens: about 1,251,229 (approximate)
 - Budget: unlimited
 - Overruns: none
+
+Pull request: https://github.com/iarekk/harness-pilot-dotnet/pull/6
