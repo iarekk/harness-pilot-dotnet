@@ -19,7 +19,7 @@ import threading
 import time
 
 
-VERSION = "0.12.1"
+VERSION = "0.13.0"
 SOURCE = Path(__file__).resolve()
 ENGINE = ".harness/harness.py"
 CONFIG = "harness.json"
@@ -895,8 +895,13 @@ def fingerprint(root, ident):
             continue
         path = root / os.fsdecode(name)
         # A tracked directory can be replaced locally by a symlink.
-        if any(parent.is_symlink() for parent in path.parents if parent.is_relative_to(root)):
-            raise HarnessError(f"Cannot record evidence through a symlinked directory: {path}")
+        for parent in path.parents:
+            if os.name == "nt" and not parent.is_relative_to(root):
+                break
+            if parent.is_symlink():
+                raise HarnessError(f"Cannot record evidence through a symlinked directory: {path}")
+            if parent == root:
+                break
         file_digest = hashlib.sha256()
         try:
             mode = path.lstat().st_mode
